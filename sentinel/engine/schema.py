@@ -42,6 +42,7 @@ EVENT_TYPES = frozenset(
         "process_exit",
         "image_load",
         "registry_write",
+        "file_read",
         "file_write",
         "connection",
         "login_failed",
