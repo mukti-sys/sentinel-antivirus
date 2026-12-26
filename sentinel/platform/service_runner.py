@@ -41,7 +41,7 @@ SyslogIdentifier=sentinel
 # Security hardening
 ProtectSystem=strict
 ReadWritePaths={data_dir} /var/run/sentinel
-ProtectHome=read-only
+ProtectHome=false
 NoNewPrivileges=false
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_NET_ADMIN
 AmbientCapabilities=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
