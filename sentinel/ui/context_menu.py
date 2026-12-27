@@ -10,8 +10,11 @@ from __future__ import annotations
 import logging
 import os
 import sys
-import winreg
 from pathlib import Path
+
+winreg = None
+if sys.platform == "win32":
+    import winreg  # type: ignore[no-redef]
 
 logger = logging.getLogger("sentinel.context_menu")
 
@@ -36,6 +39,8 @@ def _get_python_command(target_placeholder: str = '"%1"') -> str:
 
 def is_context_menu_installed() -> bool:
     """Check if the context menu entries exist in HKCU."""
+    if winreg is None:
+        return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_SUBKEY_FILE, 0, winreg.KEY_READ):
             return True
@@ -48,6 +53,8 @@ def is_context_menu_installed() -> bool:
 
 def install_context_menu() -> bool:
     """Install 'Scan with Sentinel Antivirus' to Explorer right-click menu."""
+    if winreg is None:
+        return False
     cmd_str = _get_python_command('"%1"')
     ico_path = str(Path(__file__).parent / "shield.ico")
 
@@ -73,6 +80,8 @@ def install_context_menu() -> bool:
 
 def uninstall_context_menu() -> bool:
     """Remove 'Scan with Sentinel Antivirus' from Explorer right-click menu."""
+    if winreg is None:
+        return False
     def _delete_key_tree(root, subkey):
         try:
             with winreg.OpenKey(root, subkey, 0, winreg.KEY_ALL_ACCESS) as key:
