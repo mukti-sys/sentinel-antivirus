@@ -24,7 +24,10 @@ from collections import Counter, OrderedDict
 import numpy as np
 import pefile
 from sklearn.feature_extraction import FeatureHasher
-import signify
+try:
+    import signify
+except ImportError:
+    signify = None  # type: ignore[assignment]
 try:
     from signify.authenticode import SignedPEFile
 except ImportError:
@@ -936,7 +939,7 @@ class AuthenticodeSignature(FeatureType):
             "latest_signing_time": 0,
             "signing_time_diff": 0,
         }
-        if SignedPEFile is None:
+        if signify is None or SignedPEFile is None:
             return {}
         try:
             signed_pe = SignedPEFile(io.BytesIO(bytez))
