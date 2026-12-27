@@ -169,8 +169,9 @@ class EventLogSensor:
             timestamp=utc_timestamp(),
             source="eventlog",
             event_type="login_failed",
-            pid=rec.Sid if hasattr(rec, "Sid") else None,
+            pid=None,
             extra={
+                "sid": str(rec.Sid) if hasattr(rec, "Sid") and rec.Sid is not None else None,
                 "target_user": target_user,
                 "target_domain": target_domain,
                 "source_host": source,
