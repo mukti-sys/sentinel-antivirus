@@ -89,6 +89,7 @@ class NetworkSensor:
     def _snapshot(self) -> list[Event]:
         """Collect one snapshot of new outbound connections as events."""
         events: list[Event] = []
+        active_keys: set[ConnKey] = set()
         try:
             conns = psutil.net_connections(kind="tcp")
         except (psutil.AccessDenied, PermissionError):
@@ -108,8 +109,11 @@ class NetworkSensor:
             pid = c.pid
             key = ConnKey(pid=pid, local=f"{local_ip}:{local_port}",
                           remote=f"{remote_ip}:{remote_port}", status=c.status)
+            active_keys.add(key)
             if key in self._seen:
                 continue
+            if len(self._seen) >= 10000:
+                self._seen.clear()
             self._seen.add(key)
 
             # Best-effort process name/path for image_path (may be None for
@@ -143,6 +147,9 @@ class NetworkSensor:
                     },
                 )
             )
+
+        # Prune closed connections so _seen stays bounded to active sockets
+        self._seen &= active_keys
         return events
 
     def poll_once(self) -> int:
