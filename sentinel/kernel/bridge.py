@@ -24,6 +24,7 @@ import ctypes
 import hashlib
 import logging
 import os
+import sys
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -56,7 +57,7 @@ def dos_to_nt_path(path: str) -> str:
         return path
     try:
         # If already an NT device path, return as-is
-        if path.startswith(r"\Device\HarddiskVolume") or path.startswith(r"\??\\"):
+        if path.startswith(r"\Device\HarddiskVolume") or path.startswith("\\??\\"):
             return path
 
         buf = ctypes.create_unicode_buffer(1024)
@@ -366,7 +367,8 @@ class KernelBridge:
     def disconnect(self) -> None:
         """Disconnect from the kernel driver."""
         if self._handle:
-            ctypes.windll.kernel32.CloseHandle(self._handle)
+            if sys.platform == "win32":
+                ctypes.windll.kernel32.CloseHandle(self._handle)
             self._handle = None
         self._connected = False
         logger.info("kernel bridge: disconnected")
@@ -416,14 +418,13 @@ class KernelBridge:
             return False
 
         nt_path = dos_to_nt_path(path)
-        self._blocked_paths[path] = nt_path
-        self._blocked_paths[nt_path] = nt_path
-
         ok = self._send_command(MSG_ADD_BLOCK, nt_path)
         if not ok:
             logger.warning("kernel bridge: add_block failed for %s (nt: %s)", path, nt_path)
             return False
 
+        self._blocked_paths[path] = nt_path
+        self._blocked_paths[nt_path] = nt_path
         logger.info("kernel bridge: blocked path added: %s (nt: %s)", path, nt_path)
         return True
 
