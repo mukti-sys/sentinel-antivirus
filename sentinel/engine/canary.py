@@ -198,6 +198,32 @@ class CanaryManager:
         logger.info("CanaryManager: armed %d traps across %d directories", armed, len(self.target_directories))
         return armed
 
+    def discover_existing_traps(self) -> int:
+        """Discover already-deployed canary files on disk without overwriting them."""
+        self._canaries.clear()
+        found = 0
+        for directory in self.target_directories:
+            if not directory.is_dir():
+                continue
+            dir_has_any = any((directory / t.filename).exists() for t in CANARY_TEMPLATES)
+            if not dir_has_any:
+                continue
+            for tmpl in CANARY_TEMPLATES:
+                file_path = directory / tmpl.filename
+                sha = self.compute_sha256(tmpl.sample_content)
+                trap = CanaryTrap(
+                    path=file_path.resolve(),
+                    template=tmpl,
+                    original_sha256=sha,
+                    original_size=len(tmpl.sample_content),
+                    is_armed=True,
+                )
+                norm_path = str(file_path.resolve()).lower()
+                self._canaries[norm_path] = trap
+                found += 1
+        self._armed_count = found
+        return found
+
     @property
     def active_canaries(self) -> dict[str, CanaryTrap]:
         """Return the dictionary of active canary traps."""
