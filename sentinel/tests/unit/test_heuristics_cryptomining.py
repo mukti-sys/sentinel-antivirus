@@ -160,6 +160,7 @@ def test_sample_cpu_end_to_end_with_mocked_psutil(monkeypatch):
 
     monkeypatch.setattr(hc.psutil, "pids", lambda: list(procs.keys()))
     monkeypatch.setattr(hc.psutil, "Process", lambda pid: procs[pid])
+    monkeypatch.setattr(hc.psutil, "cpu_count", lambda logical=True: 1)
 
     h = CryptominingHeuristic(cpu_percent_threshold=85.0, cpu_seconds_threshold=6.0)
     # Feed a full sustained window.
@@ -174,3 +175,41 @@ def test_sample_cpu_end_to_end_with_mocked_psutil(monkeypatch):
         kinds_by_subject.setdefault(s.subject, []).append(s.kind)
     assert kinds_by_subject.get(f"pid:{high_pid}") == ["cpu_sustained"]
     assert f"pid:{low_pid}" not in kinds_by_subject
+
+
+def test_single_core_100pct_on_multicore_does_not_fire(monkeypatch):
+    import sentinel.engine.heuristics_cryptomining as hc
+
+    class _FakeProc:
+        def __init__(self):
+            self.pid = 6001
+        def is_running(self):
+            return True
+        def cpu_percent(self, _):
+            return 100.0  # 1 core busy out of 8 = 12.5% system CPU
+        def name(self):
+            return "compiler.exe"
+
+    proc = _FakeProc()
+    monkeypatch.setattr(hc.psutil, "pids", lambda: [6001])
+    monkeypatch.setattr(hc.psutil, "Process", lambda pid: proc)
+    monkeypatch.setattr(hc.psutil, "cpu_count", lambda logical=True: 8)
+
+    h = CryptominingHeuristic(cpu_percent_threshold=85.0, cpu_seconds_threshold=6.0)
+    base = 3000.0
+    emitted = []
+    for step in range(0, 8, 2):
+        emitted.extend(h.sample_cpu(now=base + step))
+    assert emitted == []
+
+
+def test_loopback_stratum_port_ignored():
+    h = CryptominingHeuristic()
+    ev = Event(
+        timestamp=utc_timestamp(),
+        source="network",
+        event_type="connection",
+        pid=1234,
+        extra={"dest_port": 3333, "remote_ip": "127.0.0.1"},
+    )
+    assert h.check_network_event(ev) is None
