@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 
 from sentinel.engine.schema import Event
 from sentinel.engine.scoring import Signal
@@ -35,6 +36,18 @@ DEFAULT_ENTROPY_ALERT = 7.5
 
 # How far back (seconds) we keep write timestamps for the rate window.
 _RATE_WINDOW_SECONDS = 60.0
+
+# File formats that are inherently compressed/packed and routinely have
+# Shannon entropy >= 7.5 during normal downloads or installations.
+_COMPRESSED_EXTENSIONS = frozenset({
+    ".msi", ".msp", ".cab", ".zip", ".7z", ".rar", ".gz", ".tgz",
+    ".bz2", ".xz", ".zst", ".lz4", ".iso", ".img", ".dmg", ".pkg",
+    ".deb", ".rpm", ".apk", ".jar", ".whl", ".nupkg", ".vsix",
+    ".mp4", ".mkv", ".avi", ".mov", ".webm", ".mp3", ".aac", ".flac",
+    ".ogg", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".heic",
+    ".pdf", ".docx", ".xlsx", ".pptx", ".woff", ".woff2",
+})
+_MAX_EMITTED_ENTROPY_PATHS = 5000
 
 
 class RansomwareHeuristic:
@@ -107,8 +120,15 @@ class RansomwareHeuristic:
             dq.popleft()
 
         # --- entropy_spike (per written file) ---
-        if entropy is not None and float(entropy) >= self.entropy_alert:
+        ext = Path(path).suffix.lower() if path and path != "unknown" else ""
+        if (
+            entropy is not None
+            and float(entropy) >= self.entropy_alert
+            and ext not in _COMPRESSED_EXTENSIONS
+        ):
             if path not in self._emitted_entropy:
+                if len(self._emitted_entropy) >= _MAX_EMITTED_ENTROPY_PATHS:
+                    self._emitted_entropy.clear()
                 self._emitted_entropy.add(path)
                 signals.append(
                     Signal(
