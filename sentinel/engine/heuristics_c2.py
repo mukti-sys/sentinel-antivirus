@@ -17,6 +17,7 @@ Implements detection for automated malware communication:
 """
 from __future__ import annotations
 
+import ipaddress
 import logging
 import math
 import threading
@@ -33,9 +34,37 @@ logger = logging.getLogger("sentinel.heuristics_c2")
 # Maximum time delta to consider as part of the same beacon stream (e.g. 15 minutes)
 _MAX_INTERVAL_SECONDS = 900.0
 # Minimum connection samples required to calculate statistical beaconing
-_MIN_BEACON_SAMPLES = 4
+_MIN_BEACON_SAMPLES = 5
 # Coefficient of variation threshold (std / mean). < 0.20 indicates highly periodic beaconing
 _MAX_CV_THRESHOLD = 0.20
+
+
+_LOCAL_OR_PRIVATE_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),     # IPv4 loopback
+    ipaddress.ip_network("10.0.0.0/8"),      # RFC 1918
+    ipaddress.ip_network("172.16.0.0/12"),   # RFC 1918
+    ipaddress.ip_network("192.168.0.0/16"),  # RFC 1918
+    ipaddress.ip_network("169.254.0.0/16"),  # IPv4 link-local
+    ipaddress.ip_network("::1/128"),         # IPv6 loopback
+    ipaddress.ip_network("fc00::/7"),        # IPv6 ULA
+    ipaddress.ip_network("fe80::/10"),       # IPv6 link-local
+)
+
+
+def _is_non_public_ip(ip_str: str) -> bool:
+    """Return True for loopback, RFC1918 LAN, link-local, ULA, multicast, or unspecified IPs.
+
+    Intentionally excludes RFC 5737 documentation ranges (192.0.2.0/24,
+    198.51.100.0/24, 203.0.113.0/24) which Python's `is_private` flags as private
+    but are standard external test IPs.
+    """
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        if addr.is_unspecified or addr.is_multicast:
+            return True
+        return any(addr in net for net in _LOCAL_OR_PRIVATE_NETWORKS)
+    except ValueError:
+        return False
 
 
 # Curated high-confidence C2 threat intel indicators
@@ -53,14 +82,12 @@ DEFAULT_C2_IPS = frozenset({
     "127.0.0.99",
 })
 
-# Suspicious high-risk C2 default listener ports
+# Suspicious high-risk C2 default listener ports (excluding common dev/proxy ports 4444/8888)
 DEFAULT_C2_PORTS = frozenset({
     50050,  # Cobalt Strike teamserver default
     31337,  # Sliver / Back Orifice default
-    4444,   # Metasploit default handler
     6606,   # AsyncRAT default
     7707,   # AsyncRAT secondary
-    8888,   # Common staging proxy
 })
 
 
@@ -122,7 +149,7 @@ class C2BeaconDetector:
 
         extra = event.extra or {}
         remote_ip = extra.get("remote_ip")
-        if not remote_ip or remote_ip in ("127.0.0.1", "::1", "0.0.0.0"):
+        if not remote_ip or _is_non_public_ip(remote_ip):
             return None
 
         now = time.time()
@@ -188,7 +215,7 @@ class C2Blocklist:
         """Check an IP and optional port directly against the C2 blocklist."""
         if ip in self.blocked_ips:
             return True, f"Known C2 Threat Intel IP ({ip})"
-        if port and int(port) in self.blocked_ports and not ip.startswith(("10.", "192.168.", "172.16.")):
+        if port and int(port) in self.blocked_ports and not _is_non_public_ip(ip):
             return True, f"Known C2 Staging Port ({port})"
         return False, ""
 
@@ -207,7 +234,7 @@ class C2Blocklist:
         matched_reason = None
         if remote_ip in self.blocked_ips:
             matched_reason = f"Outbound connection to known C2 infrastructure IP: {remote_ip}"
-        elif dest_port and int(dest_port) in self.blocked_ports and not remote_ip.startswith(("10.", "192.168.", "172.16.")):
+        elif dest_port and int(dest_port) in self.blocked_ports and not _is_non_public_ip(remote_ip):
             matched_reason = f"Outbound connection to known C2 staging/listener port {dest_port} at {remote_ip}"
 
         if matched_reason:
