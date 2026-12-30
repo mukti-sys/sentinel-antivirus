@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 import psutil
 
+from sentinel.engine.heuristics_c2 import _is_non_public_ip
 from sentinel.engine.schema import Event
 from sentinel.engine.scoring import Signal
 
@@ -78,11 +79,13 @@ class CryptominingHeuristic:
         cpu_seconds_threshold: float = DEFAULT_CPU_SECONDS,
         sample_interval: float = 2.0,
         stratum_ports: frozenset[int] = _STRATUM_PORTS,
+        normalize_by_cores: bool = True,
     ) -> None:
         self.cpu_percent = cpu_percent_threshold
         self.cpu_seconds = cpu_seconds_threshold
         self.sample_interval = sample_interval
         self.stratum_ports = stratum_ports
+        self.normalize_by_cores = normalize_by_cores
         self._cpu_windows: dict[int, CpuWindow] = {}
         self._procs: dict[int, psutil.Process] = {}
         self._emitted_cpu: set[int] = set()   # avoid re-firing cpu_sustained
@@ -127,11 +130,14 @@ class CryptominingHeuristic:
             if proc is None:
                 continue
             try:
-                pct = proc.cpu_percent(None)
+                raw_pct = proc.cpu_percent(None)
                 name = proc.name()
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 self._procs.pop(pid, None)
+                self._cpu_windows.pop(pid, None)
                 continue
+            cores = (psutil.cpu_count(logical=True) or 1) if self.normalize_by_cores else 1
+            pct = raw_pct / max(1, cores)
             win = self._cpu_windows.setdefault(pid, CpuWindow())
             win.add(now, pct, max_age=self.cpu_seconds * 2)
             if pid in self._emitted_cpu:
@@ -172,6 +178,8 @@ class CryptominingHeuristic:
         remote_ip = event.extra.get("remote_ip")
         if dest_port is None:
             return None
+        if remote_ip and _is_non_public_ip(str(remote_ip)):
+            return None
         if int(dest_port) in self.stratum_ports:
             if pid in self._emitted_stratum:
                 return None
@@ -189,3 +197,10 @@ class CryptominingHeuristic:
 
     def clear_stratum_flag(self, pid: int) -> None:
         self._emitted_stratum.discard(pid)
+
+    def reset_pid(self, pid: int) -> None:
+        """Purge all per-PID tracking state on process exit."""
+        self._emitted_cpu.discard(pid)
+        self._emitted_stratum.discard(pid)
+        self._cpu_windows.pop(pid, None)
+        self._procs.pop(pid, None)
