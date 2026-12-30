@@ -238,11 +238,19 @@ def _verify_pe_with_signify(path: Path) -> SignatureVerdict:
             signed_data = AuthenticodeSignedData.from_envelope(f)
 
         if signed_data:
-            return SignatureVerdict(
-                is_signed=True, is_valid=True, is_trusted=False,
-                is_vendor_trusted=False, error_code=0,
-                error_description="Authenticode signature present (trust not verified on Linux)",
-            )
+            try:
+                signed_data.verify()
+                return SignatureVerdict(
+                    is_signed=True, is_valid=True, is_trusted=True,
+                    is_vendor_trusted=False, error_code=0,
+                    error_description="Valid Authenticode signature (verified via signify)",
+                )
+            except Exception as verify_exc:
+                return SignatureVerdict(
+                    is_signed=True, is_valid=False, is_trusted=False,
+                    is_vendor_trusted=False, error_code=-1,
+                    error_description=f"Authenticode verification failed: {verify_exc}",
+                )
     except ImportError:
         logger.debug("signify library not installed — skipping PE signature check")
     except Exception as exc:
