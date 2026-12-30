@@ -66,7 +66,7 @@ def _stratum_event(pid: int, dest_port: int = 3333) -> Event:
         source="network",
         event_type="connection",
         pid=pid,
-        extra={"dest_port": dest_port, "remote_ip": "192.168.1.50"},
+        extra={"dest_port": dest_port, "remote_ip": "198.51.100.50"},
     )
 
 
