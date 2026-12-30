@@ -88,17 +88,17 @@ class MacOSFileHandler(FileSystemEventHandler):
         if has_quarantine and suffix in _MACOS_EXECUTABLE_EXTENSIONS:
             severity = "high"
 
-        # Detect .app bundle creation (potential dropper)
-        if suffix == ".app" and action == "created":
-            event_type = "app_bundle_created"
-            severity = "warning"
-
         extra = {
+            "sensor": "fsevents",
             "path": file_path,
             "action": action,
             "extension": suffix,
             "quarantine_flag": has_quarantine,
+            "severity": severity,
+            "description": f"{action}: {path.name}",
         }
+        if suffix == ".app" and action == "created":
+            extra["sub_type"] = "app_bundle_created"
 
         # Compute entropy for executable files
         if suffix in _MACOS_EXECUTABLE_EXTENSIONS:
@@ -112,10 +112,9 @@ class MacOSFileHandler(FileSystemEventHandler):
 
         event = Event(
             timestamp=utc_timestamp(),
-            source="fsevents",
-            event_type=event_type,
-            severity=severity,
-            description=f"{action}: {path.name}",
+            source="fs",
+            event_type="file_write",
+            image_path=str(path),
             extra=extra,
         )
         self._bus.publish(event)
