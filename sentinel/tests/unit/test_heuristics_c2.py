@@ -112,3 +112,34 @@ def test_c2_blocklist_immediate_critical_match():
         extra={"remote_ip": "142.250.190.46", "dest_port": 443},
     )
     assert blocklist.check_connection(ev_clean) is None
+
+
+def test_loopback_and_rfc1918_ports_never_trigger_c2():
+    blocklist = C2Blocklist(blocked_ports={50050, 31337})
+    detector = C2BeaconDetector(cv_threshold=0.20, cooldown_seconds=0.0)
+
+    for ip in ("127.0.0.1", "172.20.0.5", "192.168.1.10", "10.0.0.5", "::1"):
+        ev = Event(
+            timestamp=utc_timestamp(),
+            source="network",
+            event_type="connection",
+            pid=999,
+            image_path="dev.exe",
+            extra={"remote_ip": ip, "dest_port": 50050},
+        )
+        assert blocklist.check_connection(ev) is None
+        assert detector.process_connection(ev) is None
+
+
+def test_dev_ports_8888_4444_not_in_default_blocklist():
+    blocklist = C2Blocklist()
+    for port in (8888, 4444):
+        ev = Event(
+            timestamp=utc_timestamp(),
+            source="network",
+            event_type="connection",
+            pid=999,
+            image_path="dev.exe",
+            extra={"remote_ip": "45.33.32.156", "dest_port": port},
+        )
+        assert blocklist.check_connection(ev) is None
