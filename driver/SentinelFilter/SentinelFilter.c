@@ -70,16 +70,12 @@ NTSTATUS SfPortMessage(
 /* Globals                                                                 */
 /* ----------------------------------------------------------------------- */
 
-typedef struct _SENTINEL_SPINLOCK {
-    KSPIN_LOCK  Lock;
-    KIRQL       OldIrql;
-} SENTINEL_SPINLOCK;
-
 PFLT_FILTER        g_FilterHandle       = NULL;
 PFLT_PORT          g_ServerPort         = NULL;
 PFLT_PORT          g_ClientPort         = NULL;  /* One client at a time. */
+EX_RUNDOWN_REF     g_ClientPortRundown;
 BLOCKLIST          g_Blocklist;
-SENTINEL_SPINLOCK  g_BlocklistLockCtx;
+KSPIN_LOCK         g_BlocklistLock;
 ULONG              g_TotalBlocks        = 0;     /* Stat counter. */
 
 /* ----------------------------------------------------------------------- */
@@ -89,7 +85,7 @@ ULONG              g_TotalBlocks        = 0;     /* Stat counter. */
 static void* kernel_alloc(void *ctx, size_t size)
 {
     UNREFERENCED_PARAMETER(ctx);
-    return ExAllocatePoolWithTag(NonPagedPoolNx, size, SENTINEL_POOL_TAG);
+    return SfAllocNonPaged(size);
 }
 
 static void kernel_free(void *ctx, void *ptr)
@@ -98,16 +94,16 @@ static void kernel_free(void *ctx, void *ptr)
     if (ptr) ExFreePoolWithTag(ptr, SENTINEL_POOL_TAG);
 }
 
-static void kernel_lock(void *ctx)
+static unsigned long kernel_lock(void *ctx)
 {
-    SENTINEL_SPINLOCK *lockCtx = (SENTINEL_SPINLOCK *)ctx;
-    KeAcquireSpinLock(&lockCtx->Lock, &lockCtx->OldIrql);
+    KIRQL oldIrql;
+    KeAcquireSpinLock((PKSPIN_LOCK)ctx, &oldIrql);
+    return (unsigned long)oldIrql;
 }
 
-static void kernel_unlock(void *ctx)
+static void kernel_unlock(void *ctx, unsigned long lock_state)
 {
-    SENTINEL_SPINLOCK *lockCtx = (SENTINEL_SPINLOCK *)ctx;
-    KeReleaseSpinLock(&lockCtx->Lock, lockCtx->OldIrql);
+    KeReleaseSpinLock((PKSPIN_LOCK)ctx, (KIRQL)lock_state);
 }
 
 /* ----------------------------------------------------------------------- */
@@ -153,17 +149,15 @@ NTSTATUS DriverEntry(
 
     UNREFERENCED_PARAMETER(RegistryPath);
 
-    /* Initialize spinlock context and blocklist.
-     * The spinlock and its saved IRQL are encapsulated in g_BlocklistLockCtx
-     * to avoid naked static locals and ensure clear lock context ownership. */
-    KeInitializeSpinLock(&g_BlocklistLockCtx.Lock);
-    g_BlocklistLockCtx.OldIrql = PASSIVE_LEVEL;
+    /* Initialize spinlock, rundown protection, and blocklist. */
+    KeInitializeSpinLock(&g_BlocklistLock);
+    ExInitializeRundownProtection(&g_ClientPortRundown);
 
     {
         int rc = blocklist_init(
             &g_Blocklist,
             kernel_alloc, kernel_free, NULL,
-            kernel_lock, kernel_unlock, &g_BlocklistLockCtx);
+            kernel_lock, kernel_unlock, &g_BlocklistLock);
         if (rc != BL_SUCCESS) {
             return STATUS_INSUFFICIENT_RESOURCES;
         }
@@ -230,9 +224,12 @@ NTSTATUS SfUnload(FLT_FILTER_UNLOAD_FLAGS Flags)
         FltCloseCommunicationPort(g_ServerPort);
         g_ServerPort = NULL;
     }
-    if (g_ClientPort) {
-        FltCloseClientPort(g_FilterHandle, &g_ClientPort);
-        g_ClientPort = NULL;
+    {
+        PFLT_PORT port = (PFLT_PORT)InterlockedExchangePointer((PVOID *)&g_ClientPort, NULL);
+        if (port) {
+            ExWaitForRundownProtectionRelease(&g_ClientPortRundown);
+            FltCloseClientPort(g_FilterHandle, &port);
+        }
     }
     if (g_FilterHandle) {
         FltUnregisterFilter(g_FilterHandle);
@@ -288,12 +285,16 @@ FLT_PREOP_CALLBACK_STATUS SfPreCreate(
     UNREFERENCED_PARAMETER(CompletionContext);
 
     /* Fast exit: if blocklist is empty, skip everything. */
-    if (g_Blocklist.count == 0)
+    if (ReadNoFence((LONG *)&g_Blocklist.count) == 0)
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
 
     /* Skip kernel-mode callers (paging I/O, system threads).
      * We only want to block user-mode file opens. */
     if (Data->RequestorMode == KernelMode)
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+
+    /* Guard against NULL SecurityContext on raw/metadata opens. */
+    if (!Data->Iopb->Parameters.Create.SecurityContext)
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
 
     /* Check if the open includes execute access.
@@ -324,48 +325,48 @@ FLT_PREOP_CALLBACK_STATUS SfPreCreate(
         return FLT_PREOP_SUCCESS_NO_CALLBACK;
     }
 
-    /* Check the blocklist.
-     * nameInfo->Name.Buffer is the full normalized path (e.g.,
-     * \Device\HarddiskVolume4\Windows\System32\evil.exe).
-     * blocklist_contains handles normalization internally. */
-    if (blocklist_contains(&g_Blocklist, nameInfo->Name.Buffer)) {
+    /* Check the blocklist using bounded length (UNICODE_STRING is not guaranteed null-terminated). */
+    if (blocklist_contains_n(&g_Blocklist, nameInfo->Name.Buffer,
+                             nameInfo->Name.Length / sizeof(WCHAR))) {
         /* BLOCKED — deny access. */
         Data->IoStatus.Status      = STATUS_ACCESS_DENIED;
         Data->IoStatus.Information = 0;
 
         InterlockedIncrement((LONG *)&g_TotalBlocks);
 
-        /* Notify user-mode (best-effort, non-blocking).
-         * If no client is connected, skip silently. */
-        if (g_ClientPort) {
-            SENTINEL_BLOCK_EVENT evt = {0};
-            ULONG replyLen = 0;
+        /* Notify user-mode (best-effort, non-blocking) under rundown protection. */
+        if (ExAcquireRundownProtection(&g_ClientPortRundown)) {
+            PFLT_PORT clientPort = (PFLT_PORT)InterlockedCompareExchangePointer(
+                (PVOID *)&g_ClientPort, NULL, NULL);
+            if (clientPort) {
+                SENTINEL_BLOCK_EVENT *evt = (SENTINEL_BLOCK_EVENT *)SfAllocNonPaged(
+                    sizeof(SENTINEL_BLOCK_EVENT));
+                if (evt) {
+                    ULONG replyLen = 0;
+                    ULONG copyLen = nameInfo->Name.Length;
+                    LARGE_INTEGER timeout;
 
-            evt.type = MSG_BLOCK_EVENT;
-            evt.pid  = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
-            evt.tid  = (ULONG)(ULONG_PTR)PsGetCurrentThreadId();
-            KeQuerySystemTime(&evt.timestamp);
+                    RtlZeroMemory(evt, sizeof(*evt));
+                    evt->type = MSG_BLOCK_EVENT;
+                    evt->pid  = (ULONG)(ULONG_PTR)PsGetCurrentProcessId();
+                    evt->tid  = (ULONG)(ULONG_PTR)PsGetCurrentThreadId();
+                    KeQuerySystemTime(&evt->timestamp);
 
-            /* Copy path (truncate if needed). */
-            {
-                ULONG copyLen = nameInfo->Name.Length;
-                if (copyLen > (SENTINEL_MAX_PATH - 1) * sizeof(WCHAR))
-                    copyLen = (SENTINEL_MAX_PATH - 1) * sizeof(WCHAR);
-                RtlCopyMemory(evt.path, nameInfo->Name.Buffer, copyLen);
-                evt.path[copyLen / sizeof(WCHAR)] = L'\0';
+                    if (copyLen > (SENTINEL_MAX_PATH - 1) * sizeof(WCHAR))
+                        copyLen = (SENTINEL_MAX_PATH - 1) * sizeof(WCHAR);
+                    copyLen &= ~(sizeof(WCHAR) - 1);
+                    RtlCopyMemory(evt->path, nameInfo->Name.Buffer, copyLen);
+                    evt->path[copyLen / sizeof(WCHAR)] = L'\0';
+
+                    timeout.QuadPart = -10000LL * 100; /* 100ms */
+                    FltSendMessage(g_FilterHandle, &clientPort,
+                                   evt, sizeof(*evt),
+                                   NULL, &replyLen,
+                                   &timeout);
+                    ExFreePoolWithTag(evt, SENTINEL_POOL_TAG);
+                }
             }
-
-            /* FltSendMessage is synchronous — use a short timeout
-             * to avoid blocking the file I/O path. */
-            {
-                LARGE_INTEGER timeout;
-                timeout.QuadPart = -10000LL * 100; /* 100ms */
-                FltSendMessage(g_FilterHandle, &g_ClientPort,
-                               &evt, sizeof(evt),
-                               NULL, &replyLen,
-                               &timeout);
-                /* Ignore errors — user-mode might be slow or gone. */
-            }
+            ExReleaseRundownProtection(&g_ClientPortRundown);
         }
 
         FltReleaseFileNameInformation(nameInfo);

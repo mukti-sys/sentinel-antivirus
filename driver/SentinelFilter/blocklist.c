@@ -58,6 +58,32 @@ int bl_normalize_path(WCHAR *dst, const WCHAR *src)
     return BL_SUCCESS;
 }
 
+int bl_normalize_path_n(WCHAR *dst, const WCHAR *src, size_t wchar_len)
+{
+    size_t i;
+
+    if (!dst || !src) return BL_ERR_NULL_ARG;
+
+    if (wchar_len >= SENTINEL_MAX_PATH)
+        return BL_ERR_PATH_TOO_LONG;
+
+    for (i = 0; i < wchar_len; i++) {
+        WCHAR ch = src[i];
+        if (ch == L'\0') break;
+
+        if (ch >= L'a' && ch <= L'z')
+            ch = ch - L'a' + L'A';
+
+        if (ch == L'/')
+            ch = L'\\';
+
+        dst[i] = ch;
+    }
+
+    dst[i] = L'\0';
+    return BL_SUCCESS;
+}
+
 /* ----------------------------------------------------------------------- */
 /* Internal: compare two normalized paths.                                 */
 /* Returns <0, 0, or >0 (like wcscmp).                                    */
@@ -107,10 +133,11 @@ int blocklist_init(
 void blocklist_destroy(BLOCKLIST *bl)
 {
     BL_ENTRY *cur, *next;
+    unsigned long lock_state;
 
     if (!bl) return;
 
-    bl->lock(bl->lock_ctx);
+    lock_state = bl->lock(bl->lock_ctx);
 
     cur = bl->head;
     while (cur) {
@@ -121,21 +148,28 @@ void blocklist_destroy(BLOCKLIST *bl)
     bl->head  = NULL;
     bl->count = 0;
 
-    bl->unlock(bl->lock_ctx);
+    bl->unlock(bl->lock_ctx, lock_state);
 }
 
 int blocklist_add(BLOCKLIST *bl, const WCHAR *path)
 {
-    WCHAR normalized[SENTINEL_MAX_PATH];
+    WCHAR *normalized;
     BL_ENTRY *entry, *cur, *prev;
+    unsigned long lock_state;
     int cmp, rc;
 
     if (!bl || !path) return BL_ERR_NULL_ARG;
 
-    rc = bl_normalize_path(normalized, path);
-    if (rc != BL_SUCCESS) return rc;
+    normalized = (WCHAR *)bl->alloc(bl->alloc_ctx, SENTINEL_MAX_PATH * sizeof(WCHAR));
+    if (!normalized) return BL_ERR_ALLOC_FAIL;
 
-    bl->lock(bl->lock_ctx);
+    rc = bl_normalize_path(normalized, path);
+    if (rc != BL_SUCCESS) {
+        bl->free_fn(bl->alloc_ctx, normalized);
+        return rc;
+    }
+
+    lock_state = bl->lock(bl->lock_ctx);
 
     /* Walk the sorted list to find the insert point. */
     prev = NULL;
@@ -144,7 +178,8 @@ int blocklist_add(BLOCKLIST *bl, const WCHAR *path)
         cmp = bl_compare(normalized, cur->path);
         if (cmp == 0) {
             /* Duplicate. */
-            bl->unlock(bl->lock_ctx);
+            bl->unlock(bl->lock_ctx, lock_state);
+            bl->free_fn(bl->alloc_ctx, normalized);
             return BL_ERR_DUPLICATE;
         }
         if (cmp < 0)
@@ -156,12 +191,13 @@ int blocklist_add(BLOCKLIST *bl, const WCHAR *path)
     /* Allocate new entry. */
     entry = (BL_ENTRY *)bl->alloc(bl->alloc_ctx, sizeof(BL_ENTRY));
     if (!entry) {
-        bl->unlock(bl->lock_ctx);
+        bl->unlock(bl->lock_ctx, lock_state);
+        bl->free_fn(bl->alloc_ctx, normalized);
         return BL_ERR_ALLOC_FAIL;
     }
 
     /* Copy normalized path. */
-    memcpy(entry->path, normalized, sizeof(normalized));
+    memcpy(entry->path, normalized, SENTINEL_MAX_PATH * sizeof(WCHAR));
     entry->next = cur;
 
     /* Link into list. */
@@ -171,22 +207,30 @@ int blocklist_add(BLOCKLIST *bl, const WCHAR *path)
         bl->head = entry;
 
     bl->count++;
-    bl->unlock(bl->lock_ctx);
+    bl->unlock(bl->lock_ctx, lock_state);
+    bl->free_fn(bl->alloc_ctx, normalized);
     return BL_SUCCESS;
 }
 
 int blocklist_remove(BLOCKLIST *bl, const WCHAR *path)
 {
-    WCHAR normalized[SENTINEL_MAX_PATH];
+    WCHAR *normalized;
     BL_ENTRY *cur, *prev;
+    unsigned long lock_state;
     int cmp, rc;
 
     if (!bl || !path) return BL_ERR_NULL_ARG;
 
-    rc = bl_normalize_path(normalized, path);
-    if (rc != BL_SUCCESS) return rc;
+    normalized = (WCHAR *)bl->alloc(bl->alloc_ctx, SENTINEL_MAX_PATH * sizeof(WCHAR));
+    if (!normalized) return BL_ERR_ALLOC_FAIL;
 
-    bl->lock(bl->lock_ctx);
+    rc = bl_normalize_path(normalized, path);
+    if (rc != BL_SUCCESS) {
+        bl->free_fn(bl->alloc_ctx, normalized);
+        return rc;
+    }
+
+    lock_state = bl->lock(bl->lock_ctx);
 
     prev = NULL;
     cur  = bl->head;
@@ -201,7 +245,8 @@ int blocklist_remove(BLOCKLIST *bl, const WCHAR *path)
 
             bl->free_fn(bl->alloc_ctx, cur);
             bl->count--;
-            bl->unlock(bl->lock_ctx);
+            bl->unlock(bl->lock_ctx, lock_state);
+            bl->free_fn(bl->alloc_ctx, normalized);
             return BL_SUCCESS;
         }
         if (cmp < 0)
@@ -210,28 +255,24 @@ int blocklist_remove(BLOCKLIST *bl, const WCHAR *path)
         cur  = cur->next;
     }
 
-    bl->unlock(bl->lock_ctx);
+    bl->unlock(bl->lock_ctx, lock_state);
+    bl->free_fn(bl->alloc_ctx, normalized);
     return BL_ERR_NOT_FOUND;
 }
 
-int blocklist_contains(BLOCKLIST *bl, const WCHAR *path)
+static int blocklist_lookup_normalized(BLOCKLIST *bl, const WCHAR *normalized)
 {
-    WCHAR normalized[SENTINEL_MAX_PATH];
     BL_ENTRY *cur;
-    int cmp, rc;
+    unsigned long lock_state;
+    int cmp;
 
-    if (!bl || !path) return 0;
-
-    rc = bl_normalize_path(normalized, path);
-    if (rc != BL_SUCCESS) return 0;
-
-    bl->lock(bl->lock_ctx);
+    lock_state = bl->lock(bl->lock_ctx);
 
     cur = bl->head;
     while (cur) {
         cmp = bl_compare(normalized, cur->path);
         if (cmp == 0) {
-            bl->unlock(bl->lock_ctx);
+            bl->unlock(bl->lock_ctx, lock_state);
             return 1;  /* BLOCKED */
         }
         if (cmp < 0)
@@ -239,17 +280,60 @@ int blocklist_contains(BLOCKLIST *bl, const WCHAR *path)
         cur = cur->next;
     }
 
-    bl->unlock(bl->lock_ctx);
+    bl->unlock(bl->lock_ctx, lock_state);
     return 0;  /* NOT BLOCKED */
+}
+
+int blocklist_contains(BLOCKLIST *bl, const WCHAR *path)
+{
+    WCHAR *normalized;
+    int rc, found;
+
+    if (!bl || !path) return 0;
+
+    normalized = (WCHAR *)bl->alloc(bl->alloc_ctx, SENTINEL_MAX_PATH * sizeof(WCHAR));
+    if (!normalized) return 0;
+
+    rc = bl_normalize_path(normalized, path);
+    if (rc != BL_SUCCESS) {
+        bl->free_fn(bl->alloc_ctx, normalized);
+        return 0;
+    }
+
+    found = blocklist_lookup_normalized(bl, normalized);
+    bl->free_fn(bl->alloc_ctx, normalized);
+    return found;
+}
+
+int blocklist_contains_n(BLOCKLIST *bl, const WCHAR *path, size_t wchar_len)
+{
+    WCHAR *normalized;
+    int rc, found;
+
+    if (!bl || !path) return 0;
+
+    normalized = (WCHAR *)bl->alloc(bl->alloc_ctx, SENTINEL_MAX_PATH * sizeof(WCHAR));
+    if (!normalized) return 0;
+
+    rc = bl_normalize_path_n(normalized, path, wchar_len);
+    if (rc != BL_SUCCESS) {
+        bl->free_fn(bl->alloc_ctx, normalized);
+        return 0;
+    }
+
+    found = blocklist_lookup_normalized(bl, normalized);
+    bl->free_fn(bl->alloc_ctx, normalized);
+    return found;
 }
 
 unsigned int blocklist_count(BLOCKLIST *bl)
 {
     unsigned int n;
+    unsigned long lock_state;
     if (!bl) return 0;
 
-    bl->lock(bl->lock_ctx);
+    lock_state = bl->lock(bl->lock_ctx);
     n = bl->count;
-    bl->unlock(bl->lock_ctx);
+    bl->unlock(bl->lock_ctx, lock_state);
     return n;
 }

@@ -86,8 +86,8 @@ static void test_free(void *ctx, void *ptr)
 }
 
 /* No-op lock/unlock for single-threaded tests. */
-static void test_lock(void *ctx)   { (void)ctx; }
-static void test_unlock(void *ctx) { (void)ctx; }
+static unsigned long test_lock(void *ctx)   { (void)ctx; return 0; }
+static void test_unlock(void *ctx, unsigned long lock_state) { (void)ctx; (void)lock_state; }
 
 /* ----------------------------------------------------------------------- */
 /* Helper: create a fresh blocklist for each test                          */
@@ -319,13 +319,13 @@ static void test_sorted_order(void)
     cur = bl->head;
     ASSERT_NEQ(cur, NULL, "head should not be NULL");
     /* After normalization: C:\AAA\FIRST.EXE < C:\MMM\MIDDLE.EXE < C:\ZZZ\LAST.EXE */
-    ASSERT_EQ(cur->path[2], L'A', "first entry should start with A");
+    ASSERT_EQ(wcscmp(cur->path, L"C:\\AAA\\FIRST.EXE"), 0, "first entry should be C:\\AAA\\FIRST.EXE");
     cur = cur->next;
     ASSERT_NEQ(cur, NULL, "second entry should exist");
-    ASSERT_EQ(cur->path[2], L'M', "second entry should start with M");
+    ASSERT_EQ(wcscmp(cur->path, L"C:\\MMM\\MIDDLE.EXE"), 0, "second entry should be C:\\MMM\\MIDDLE.EXE");
     cur = cur->next;
     ASSERT_NEQ(cur, NULL, "third entry should exist");
-    ASSERT_EQ(cur->path[2], L'Z', "third entry should start with Z");
+    ASSERT_EQ(wcscmp(cur->path, L"C:\\ZZZ\\LAST.EXE"), 0, "third entry should be C:\\ZZZ\\LAST.EXE");
     free_bl(bl);
     PASS();
 }
@@ -379,6 +379,30 @@ static void test_destroy_frees_all(void)
     PASS();
 }
 
+static void test_contains_n_non_null_terminated(void)
+{
+    WCHAR buf[64];
+    const WCHAR target[] = L"C:\\Temp\\evil.exe";
+    size_t i;
+    BLOCKLIST *bl = make_bl();
+
+    TEST("contains_n handles non-null-terminated buffer");
+    ASSERT_NEQ(bl, NULL, "make_bl failed");
+    ASSERT_EQ(blocklist_add(bl, L"C:\\Temp\\evil.exe"), BL_SUCCESS, "add should succeed");
+
+    for (i = 0; i < 64; i++) {
+        buf[i] = L'X';
+    }
+    memcpy(buf, target, 16 * sizeof(WCHAR));
+
+    ASSERT_EQ(blocklist_contains_n(bl, buf, 16), 1, "exact 16 WCHARs should match");
+    ASSERT_EQ(blocklist_contains_n(bl, buf, 15), 0, "15 WCHARs should not match");
+    ASSERT_EQ(blocklist_contains_n(bl, buf, 17), 0, "17 WCHARs with trailing X should not match");
+
+    free_bl(bl);
+    PASS();
+}
+
 /* ----------------------------------------------------------------------- */
 /* Main                                                                    */
 /* ----------------------------------------------------------------------- */
@@ -403,6 +427,7 @@ int main(void)
     test_sorted_order();
     test_stress();
     test_destroy_frees_all();
+    test_contains_n_non_null_terminated();
 
     printf("\n=== Results ===\n");
     printf("  PASSED: %d\n", g_passed);

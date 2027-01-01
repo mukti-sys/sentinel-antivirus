@@ -52,11 +52,11 @@ typedef void* (*bl_alloc_fn)(void *alloc_ctx, size_t size);
 /* Memory free. */
 typedef void (*bl_free_fn)(void *alloc_ctx, void *ptr);
 
-/* Acquire exclusive lock. */
-typedef void (*bl_lock_fn)(void *lock_ctx);
+/* Acquire exclusive lock and return caller lock state token (e.g. KIRQL). */
+typedef unsigned long (*bl_lock_fn)(void *lock_ctx);
 
-/* Release exclusive lock. */
-typedef void (*bl_unlock_fn)(void *lock_ctx);
+/* Release exclusive lock using token returned by lock(). */
+typedef void (*bl_unlock_fn)(void *lock_ctx, unsigned long lock_state);
 
 /* ----------------------------------------------------------------------- */
 /* Blocklist entry (internal)                                              */
@@ -134,6 +134,12 @@ int blocklist_remove(BLOCKLIST *bl, const WCHAR *path);
 int blocklist_contains(BLOCKLIST *bl, const WCHAR *path);
 
 /*
+ * Length-bounded variant for UNICODE_STRING buffers (may not be null-terminated).
+ * Reads at most `wchar_len` WCHARs from `path`.
+ */
+int blocklist_contains_n(BLOCKLIST *bl, const WCHAR *path, size_t wchar_len);
+
+/*
  * Return current entry count.  Thread-safe.
  */
 unsigned int blocklist_count(BLOCKLIST *bl);
@@ -148,5 +154,10 @@ unsigned int blocklist_count(BLOCKLIST *bl);
  * Returns BL_SUCCESS or BL_ERR_PATH_TOO_LONG.
  */
 int bl_normalize_path(WCHAR *dst, const WCHAR *src);
+
+/*
+ * Length-bounded path normalization (reads at most `wchar_len` WCHARs).
+ */
+int bl_normalize_path_n(WCHAR *dst, const WCHAR *src, size_t wchar_len);
 
 #endif /* SENTINEL_BLOCKLIST_H */
