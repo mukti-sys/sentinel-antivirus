@@ -70,4 +70,15 @@ typedef struct _SENTINEL_BLOCK_EVENT {
 /* Pool tag for memory allocations. 'SeFi' = Sentinel Filter. */
 #define SENTINEL_POOL_TAG 'iFes'
 
+#ifdef _KERNEL_MODE
+static __forceinline PVOID SfAllocNonPaged(SIZE_T size)
+{
+#if defined(NTDDI_WIN10_VB) && (NTDDI_VERSION >= NTDDI_WIN10_VB)
+    return ExAllocatePool2(POOL_FLAG_NON_PAGED, size, SENTINEL_POOL_TAG);
+#else
+    return ExAllocatePoolWithTag(NonPagedPoolNx, size, SENTINEL_POOL_TAG);
+#endif
+}
+#endif
+
 #endif /* SENTINEL_FILTER_H */
