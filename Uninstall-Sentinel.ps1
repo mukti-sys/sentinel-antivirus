@@ -31,12 +31,12 @@ Write-Host "[1/5] Terminating active Sentinel processes..." -ForegroundColor Cya
 Get-Process sentinel_tray, sentinel_gui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 # 2. Stop and unregister Windows Service
-Write-Host "[2/5] Removing Windows Service (SentinelService)..." -ForegroundColor Cyan
-if (Get-Service -Name "SentinelService" -ErrorAction SilentlyContinue) {
-    Stop-Service -Name "SentinelService" -Force -ErrorAction SilentlyContinue
+Write-Host "[2/5] Removing Windows Service (SentinelCoreSvc)..." -ForegroundColor Cyan
+if (Get-Service -Name "SentinelCoreSvc" -ErrorAction SilentlyContinue) {
+    Stop-Service -Name "SentinelCoreSvc" -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 1
-    sc.exe delete SentinelService | Out-Null
-    Write-Host "      SentinelService stopped and removed from SCM." -ForegroundColor Green
+    sc.exe delete SentinelCoreSvc | Out-Null
+    Write-Host "      SentinelCoreSvc stopped and removed from SCM." -ForegroundColor Green
 }
 
 # 3. Clean up Canary traps

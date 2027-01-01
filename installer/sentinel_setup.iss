@@ -53,15 +53,15 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 ; Register & start Windows Service
-Filename: "sc.exe"; Parameters: "create SentinelService binPath= """"{app}\{#MyServiceExe}"""" start= auto DisplayName= ""Sentinel Antivirus Core Protection Service"""; Flags: runhidden
-Filename: "sc.exe"; Parameters: "failure SentinelService reset= 86400 actions= restart/5000/restart/10000/restart/30000"; Flags: runhidden
-Filename: "net.exe"; Parameters: "start SentinelService"; Tasks: startservice; Flags: runhidden
+Filename: "sc.exe"; Parameters: "create SentinelCoreSvc binPath= """"{app}\{#MyServiceExe}"""" start= auto DisplayName= ""Sentinel Antivirus Core Protection Service"""; Flags: runhidden
+Filename: "sc.exe"; Parameters: "failure SentinelCoreSvc reset= 86400 actions= restart/5000/restart/10000/restart/30000"; Flags: runhidden
+Filename: "net.exe"; Parameters: "start SentinelCoreSvc"; Tasks: startservice; Flags: runhidden
 ; Launch Tray companion
 Filename: "{app}\{#MyTrayExe}"; Description: "Launch Sentinel System Tray Shield"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; Disarm canaries, stop service, remove service
 Filename: "{app}\sentinel_cli.exe"; Parameters: "canaries --disarm"; Flags: runhidden
-Filename: "net.exe"; Parameters: "stop SentinelService"; Flags: runhidden
-Filename: "sc.exe"; Parameters: "delete SentinelService"; Flags: runhidden
+Filename: "net.exe"; Parameters: "stop SentinelCoreSvc"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "delete SentinelCoreSvc"; Flags: runhidden
 Filename: "taskkill.exe"; Parameters: "/F /IM {#MyTrayExe} /IM {#MyAppExeName}"; Flags: runhidden

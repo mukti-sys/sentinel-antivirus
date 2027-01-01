@@ -35,9 +35,9 @@ $SourceDir = $PSScriptRoot
 # 1. Stop running processes
 Write-Host "[1/6] Stopping existing Sentinel instances..." -ForegroundColor Cyan
 Get-Process sentinel_tray, sentinel_gui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-if (Get-Service -Name "SentinelService" -ErrorAction SilentlyContinue) {
-    Write-Host "      Stopping existing SentinelService..." -ForegroundColor Gray
-    Stop-Service -Name "SentinelService" -Force -ErrorAction SilentlyContinue
+if (Get-Service -Name "SentinelCoreSvc" -ErrorAction SilentlyContinue) {
+    Write-Host "      Stopping existing SentinelCoreSvc..." -ForegroundColor Gray
+    Stop-Service -Name "SentinelCoreSvc" -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
 }
 
@@ -51,27 +51,27 @@ Copy-Item -Path "$SourceDir\*" -Destination $InstallDir -Recurse -Force
 Write-Host "      Files successfully copied." -ForegroundColor Green
 
 # 3. Create Windows Service
-Write-Host "[3/6] Configuring Windows Service (SentinelService)..." -ForegroundColor Cyan
+Write-Host "[3/6] Configuring Windows Service (SentinelCoreSvc)..." -ForegroundColor Cyan
 $ServiceExe = Join-Path $InstallDir "sentinel_service.exe"
 
 if (-not (Test-Path $ServiceExe)) {
     Write-Error "Could not find sentinel_service.exe in $InstallDir"
 }
 
-if (-not (Get-Service -Name "SentinelService" -ErrorAction SilentlyContinue)) {
-    New-Service -Name "SentinelService" `
+if (-not (Get-Service -Name "SentinelCoreSvc" -ErrorAction SilentlyContinue)) {
+    New-Service -Name "SentinelCoreSvc" `
                 -BinaryPathName "`"$ServiceExe`"" `
                 -DisplayName "Sentinel Antivirus Core Protection Service" `
                 -Description "Real-time kernel minifilter, 5M PE machine learning classifier, and ransomware canary defense." `
                 -StartupType Automatic | Out-Null
-    Write-Host "      Registered SentinelService with SCM." -ForegroundColor Green
+    Write-Host "      Registered SentinelCoreSvc with SCM." -ForegroundColor Green
 } else {
-    sc.exe config SentinelService binPath= "`"$ServiceExe`"" start= auto | Out-Null
-    Write-Host "      Updated SentinelService configuration." -ForegroundColor Green
+    sc.exe config SentinelCoreSvc binPath= "`"$ServiceExe`"" start= auto | Out-Null
+    Write-Host "      Updated SentinelCoreSvc configuration." -ForegroundColor Green
 }
 
 # SCM Recovery: Restart after 5s, 10s, 30s; reset fail counter after 24h
-sc.exe failure SentinelService reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
+sc.exe failure SentinelCoreSvc reset= 86400 actions= restart/5000/restart/10000/restart/30000 | Out-Null
 
 # 4. Configure Auto-Start System Tray Companion
 Write-Host "[4/6] Registering System Tray Companion in Windows Startup..." -ForegroundColor Cyan
@@ -108,8 +108,8 @@ Write-Host "      Shortcuts created successfully." -ForegroundColor Green
 # 6. Start Service & Tray
 if (-not $NoStartService) {
     Write-Host "[6/6] Starting Sentinel Antivirus Protection..." -ForegroundColor Cyan
-    Start-Service -Name "SentinelService"
-    Write-Host "      SentinelService is RUNNING (NT AUTHORITY\SYSTEM)." -ForegroundColor Green
+    Start-Service -Name "SentinelCoreSvc"
+    Write-Host "      SentinelCoreSvc is RUNNING (NT AUTHORITY\SYSTEM)." -ForegroundColor Green
 
     # Launch tray app in current user session
     Start-Process -FilePath $TrayExe -WorkingDirectory $InstallDir
@@ -121,6 +121,6 @@ Write-Host "     SENTINEL ANTIVIRUS SUCCESSFULLY INSTALLED & ACTIVE           " 
 Write-Host "==================================================================" -ForegroundColor Green
 Write-Host "  Dashboard:     Start Menu -> Sentinel Antivirus Dashboard"
 Write-Host "  System Tray:   Look for shield icon in taskbar near clock"
-Write-Host "  Service:       Get-Service SentinelService"
+Write-Host "  Service:       Get-Service SentinelCoreSvc"
 Write-Host "  CLI:           `"$InstallDir\sentinel_cli.exe`" status"
 Write-Host "==================================================================" -ForegroundColor Green
