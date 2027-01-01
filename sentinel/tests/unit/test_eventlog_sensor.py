@@ -112,3 +112,11 @@ def test_admin_guard_is_checked_on_start(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         sensor.start()
     bus.close()
+
+
+def test_normalize_4625_does_not_put_sid_in_pid():
+    sensor = _sensor()
+    ev = sensor._normalize_4625(_FAKE_4625)
+    assert ev is not None
+    assert ev.pid is None
+    assert ev.extra["sid"] == "1001"
