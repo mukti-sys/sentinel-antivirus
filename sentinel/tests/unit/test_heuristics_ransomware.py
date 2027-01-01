@@ -131,3 +131,10 @@ def test_current_rate_computation():
         h.process_fs_event(_fs_write(f"f{i}.txt"), now=now + i)
     rate = h.current_rate("folder:C:\\Users\\x\\Downloads", now=now + 10)
     assert rate == pytest.approx(10.0)
+
+
+def test_compressed_installers_do_not_emit_entropy_spike():
+    h = RansomwareHeuristic()
+    for name in ("blender-5.1.2-windows-x64.msi", "archive.zip", "manual.pdf"):
+        sigs = h.process_fs_event(_fs_write(name, entropy=7.95), now=100.0)
+        assert not any(s.kind == "entropy_spike" for s in sigs)
