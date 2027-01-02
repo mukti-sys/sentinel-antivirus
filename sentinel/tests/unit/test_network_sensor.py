@@ -173,3 +173,22 @@ def test_baseline_on_start_suppresses_preexisting_sockets(tmp_path):
     assert rows == []
     bus.close()
 
+
+def test_closed_connections_pruned_from_seen(tmp_path, monkeypatch):
+    bus = EventBus(db_path=tmp_path / "events.db")
+    conns = [
+        _FakeConn(
+            pid=4242,
+            status="ESTABLISHED",
+            laddr=_FakeAddr("192.168.1.10", 51234),
+            raddr=_FakeAddr("93.184.216.34", 443),
+        )
+    ]
+    sensor = _make_sensor(bus, conns, monkeypatch)
+    assert sensor.poll_once() == 1
+    assert sensor.seen_count == 1
+    conns.clear()
+    assert sensor.poll_once() == 0
+    assert sensor.seen_count == 0
+    bus.close()
+
