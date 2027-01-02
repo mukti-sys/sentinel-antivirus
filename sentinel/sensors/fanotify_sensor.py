@@ -142,8 +142,8 @@ class FanotifySensor:
                 f"Ensure CAP_SYS_ADMIN capability or root privileges."
             )
 
-        # Set up marks for watched paths
-        mark_mask = FAN_MODIFY | FAN_CLOSE_WRITE | FAN_OPEN
+        # Set up marks for watched paths (omit FAN_OPEN to avoid read feedback loop)
+        mark_mask = FAN_MODIFY | FAN_CLOSE_WRITE
         if self._monitor_execute:
             mark_mask |= FAN_OPEN_EXEC
 
@@ -208,9 +208,10 @@ class FanotifySensor:
 
             if meta.fd >= 0:
                 try:
-                    # Resolve file path from fd via /proc/self/fd/<fd>
-                    file_path = os.readlink(f"/proc/self/fd/{meta.fd}")
-                    self._emit_event(file_path, meta.mask, meta.pid)
+                    if meta.pid != os.getpid():
+                        # Resolve file path from fd via /proc/self/fd/<fd>
+                        file_path = os.readlink(f"/proc/self/fd/{meta.fd}")
+                        self._emit_event(file_path, meta.mask, meta.pid)
                 except (OSError, FileNotFoundError):
                     pass
                 finally:
@@ -222,18 +223,13 @@ class FanotifySensor:
             offset += meta.event_len
 
     def _emit_event(self, file_path: str, mask: int, pid: int) -> None:
-        """Convert a fanotify event into a Sentinel EventBus event."""
-        # Determine event type
+        """Convert a fanotify event into a canonical Sentinel EventBus event."""
         if mask & FAN_OPEN_EXEC:
-            event_type = "file_exec"
-        elif mask & FAN_CLOSE_WRITE:
-            event_type = "file_write"
-        elif mask & FAN_MODIFY:
-            event_type = "file_modify"
-        elif mask & FAN_OPEN:
-            event_type = "file_open"
+            source, event_type = "etw_process", "process_create"
+        elif mask & (FAN_CLOSE_WRITE | FAN_MODIFY):
+            source, event_type = "fs", "file_write"
         else:
-            event_type = "file_access"
+            return
 
         # Resolve process name
         proc_name = ""
@@ -244,13 +240,14 @@ class FanotifySensor:
 
         event = Event(
             timestamp=utc_timestamp(),
-            source="fanotify",
+            source=source,
             event_type=event_type,
-            severity="info",
-            description=f"{event_type}: {file_path}",
+            pid=pid if pid > 0 else None,
+            image_path=file_path,
+            command_line=proc_name or None,
             extra={
+                "sensor": "fanotify",
                 "path": file_path,
-                "pid": pid,
                 "process": proc_name,
                 "mask": hex(mask),
             },
