@@ -211,3 +211,17 @@ class TestNoOpMode:
     def test_disconnect_noop_when_not_connected(self):
         b = KernelBridge()
         b.disconnect()  # should not crash
+
+
+def test_dos_to_nt_path_preserves_nt_prefix():
+    from sentinel.kernel.bridge import dos_to_nt_path
+
+    nt_path = r"\??\C:\test.exe"
+    assert dos_to_nt_path(nt_path) == nt_path
+
+
+def test_add_block_failure_does_not_pollute_blocked_paths(bridge, mock_fltlib):
+    mock_fltlib.FilterSendMessage.return_value = 0x80070005
+    target = r"C:\failed_block_test.exe"
+    assert bridge.add_block(target) is False
+    assert target not in bridge._blocked_paths
